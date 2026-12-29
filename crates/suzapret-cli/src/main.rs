@@ -1,21 +1,29 @@
+// Copyright (c) 2026 KRM Tech Software
+
+mod tray;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use colored::Colorize;
+use std::path::PathBuf;
+use suzapret_core::ipc::{
+    IpcClient, IpcEvent, IpcRequest, ensure_daemon_running, launch_gui, run_daemon_server,
+};
 use suzapret_core::modules::{
-    autotune::{self, AutotuneOptions},
+    autotune::{self, AutotuneOptions, AutotuneReport},
     doctor::{self, CheckSeverity},
     downloader,
     lists::{self, ActiveFakeSlot},
 };
 use suzapret_core::{
     AppConfig, AppPaths, Engine, FirewallBackendKind, GameFilterMode, IpsetMode, ParseContext,
-    StrategyCatalog, TargetPlatform, YoutubeWsMode, ZapretRunner,
+    RuntimeState, StrategyCatalog, TargetPlatform, YoutubeWsMode, ZapretRunner,
 };
 
 #[derive(Parser)]
 #[command(
     name = "suzapret",
     version,
-    about = "SuZapret — кроссплатформенная CLI/GUI оболочка для zapret (Windows & Linux)"
+    about = "SuZapret (KRM Tech Software) — ядро, CLI, демон и системный трей для zapret"
 )]
 struct Cli {
     /// Выводить результат в формате JSON (удобно для скриптов)
@@ -28,6 +36,35 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Запустить фоновый IPC-демон ядра (можно запускать с root 1 раз для работы без паролей)
+    Daemon {
+        /// Переопределить каталог конфига (передаётся при запуске демона от root)
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+        /// Переопределить каталог данных (bin, logs, user-lists)
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
+        /// Переопределить каталог ассетов (strategies, lua, lists)
+        #[arg(long)]
+        assets_dir: Option<PathBuf>,
+        /// Автоматически запустить активную стратегию при старте демона
+        #[arg(long)]
+        autostart: bool,
+        /// Перезапустить демон с правами root/Администратора (запросит пароль 1 раз)
+        #[arg(long)]
+        elevate: bool,
+    },
+
+    /// Запустить лёгкий нативный системный трей (без GUI/WebView в памяти)
+    Tray {
+        /// Сразу открыть окно интерфейса (второй исполняемый файл suzapret-gui)
+        #[arg(long)]
+        open_gui: bool,
+    },
+
+    /// Открыть окно интерфейса (исполняемый файл suzapret-gui)
+    Gui,
+
     /// Показать текущий статус обхода, ядра и системного сервиса
     Status,
 
@@ -312,34 +349,115 @@ impl From<CliFakeSlot> for ActiveFakeSlot {
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_target(false)
         .init();
 
     let cli = Cli::parse();
-    if let Err(err) = run(cli).await {
+
+    // `tray` requires owning the main OS GUI thread (GTK/Win32), so run before creating Tokio runtime
+    if let Commands::Tray { open_gui } = cli.command {
+        let res = AppPaths::discover().and_then(|paths| tray::run_tray(paths, open_gui));
+        if let Err(err) = res {
+            eprintln!("{} {}", "Ошибка:".red().bold(), err);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("не удалось запустить Tokio runtime");
+
+    if let Err(err) = rt.block_on(run_async(cli)) {
         eprintln!("{} {}", "Ошибка:".red().bold(), err);
         std::process::exit(1);
     }
 }
 
-async fn run(cli: Cli) -> suzapret_core::Result<()> {
+async fn run_async(cli: Cli) -> suzapret_core::Result<()> {
+    // Handle `daemon` before `AppPaths::discover()` so explicit dir flags take priority
+    if let Commands::Daemon {
+        config_dir,
+        data_dir,
+        assets_dir,
+        autostart,
+        elevate,
+    } = cli.command
+    {
+        if elevate {
+            let paths = AppPaths::discover()?;
+            let info = ensure_daemon_running(&paths, true).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&info)?);
+            } else {
+                println!(
+                    "{} Ядро запущено с повышенными правами (PID {}, endpoint: {})",
+                    "✓".green().bold(),
+                    info.pid,
+                    info.endpoint
+                );
+            }
+            return Ok(());
+        }
+
+        let mut paths = AppPaths::discover()?;
+        if let Some(c) = config_dir {
+            paths.config_dir = c;
+        }
+        if let Some(d) = data_dir {
+            paths.runtime_bin_dir = d.join("bin");
+            paths.user_strategies_dir = d.join("custom-strategies");
+            paths.user_lists_dir = d.join("user-lists");
+            paths.logs_dir = d.join("logs");
+        }
+        if let Some(a) = assets_dir {
+            paths.assets_dir = a;
+        }
+        return run_daemon_server(paths, autostart).await;
+    }
+
     let paths = AppPaths::discover()?;
+
+    if let Commands::Gui = cli.command {
+        launch_gui(&paths)?;
+        return Ok(());
+    }
+
     let mut config = AppConfig::load(&paths)?;
     let catalog = StrategyCatalog::load(&paths)?;
     let runner = ZapretRunner::new(paths.clone());
+    let ipc = IpcClient::default();
 
     match cli.command {
+        Commands::Daemon { .. } | Commands::Tray { .. } | Commands::Gui => unreachable!(),
+
         Commands::Status => {
-            let status = runner.status();
+            let status = if let Ok(st) = ipc.call_typed(&IpcRequest::GetStatus).await {
+                st
+            } else {
+                runner.status()
+            };
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&status)?);
             } else {
                 println!("{}", "SuZapret — Статус".cyan().bold());
                 println!("  Платформа:    {}", status.platform);
+                println!(
+                    "  Демон ядра:   {}",
+                    if status.daemon_connected {
+                        if status.daemon_privileged {
+                            "подключён (привилегированный / 0 паролей)".green().bold()
+                        } else {
+                            "подключён (обычные права)".yellow().bold()
+                        }
+                    } else {
+                        "не запущен".dimmed()
+                    }
+                );
                 println!(
                     "  Обход:        {}",
                     if status.running {
@@ -428,7 +546,13 @@ async fn run(cli: Cli) -> suzapret_core::Result<()> {
                 return Ok(());
             }
 
-            let state = runner.start(&catalog, &config, strategy.as_deref())?;
+            // Prefer running privileged daemon over IPC (zero extra password prompts!)
+            let state: RuntimeState = if ipc.ping().await.map(|i| i.privileged).unwrap_or(false) {
+                ipc.call_typed(&IpcRequest::StartZapret { strategy }).await?
+            } else {
+                runner.start(&catalog, &config, strategy.as_deref())?
+            };
+
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&state)?);
             } else {
@@ -443,7 +567,11 @@ async fn run(cli: Cli) -> suzapret_core::Result<()> {
         }
 
         Commands::Stop => {
-            runner.stop(&config)?;
+            if ipc.ping().await.map(|i| i.privileged).unwrap_or(false) {
+                let _: serde_json::Value = ipc.call_typed(&IpcRequest::StopZapret).await?;
+            } else {
+                runner.stop(&config)?;
+            }
             if cli.json {
                 println!("{}", serde_json::json!({ "stopped": true }));
             } else {
@@ -557,29 +685,37 @@ async fn run(cli: Cli) -> suzapret_core::Result<()> {
                 println!("{}", "Запуск автоматического подбора стратегий...".cyan().bold());
             }
 
-            let report = autotune::run_autotune(&paths, &catalog, &mut config, opts, |prog| {
-                if !json_mode {
-                    if let Some(prev) = &prog.last_result {
-                        let summary = if let Some(err) = &prev.start_error {
-                            format!("ОШИБКА: {err}").red().to_string()
-                        } else {
-                            format!(
-                                "{}/{} ({:.0}%, ~{}мс)",
-                                prev.passed_count, prev.total_count, prev.success_rate, prev.avg_latency_ms
-                            )
-                        };
-                        println!("    → {}: {summary}", prev.strategy_name.dimmed());
-                    }
+            // If not root, elevate the daemon ONCE so autotune tests all 24 strategies with 0 repeated prompts!
+            let use_daemon = if ZapretRunner::is_privileged() {
+                false
+            } else {
+                if !json_mode && !ipc.ping().await.map(|i| i.privileged).unwrap_or(false) {
                     println!(
-                        "[{}/{}] Проверка: {} ({})...",
-                        prog.current_index,
-                        prog.total_strategies,
-                        prog.strategy_name.bold(),
-                        prog.strategy_id
+                        "{}",
+                        "Запуск привилегированного ядра (пароль потребуется только 1 раз)...".yellow()
                     );
                 }
-            })
-            .await?;
+                ensure_daemon_running(&paths, true).await.is_ok()
+            };
+
+            let report: AutotuneReport = if use_daemon {
+                let val = ipc
+                    .call_stream(&IpcRequest::RunAutotune { options: opts }, |ev| {
+                        let IpcEvent::AutotuneProgress(prog) = ev;
+                        if !json_mode {
+                            print_autotune_progress(&prog);
+                        }
+                    })
+                    .await?;
+                serde_json::from_value(val)?
+            } else {
+                autotune::run_autotune(&paths, &catalog, &mut config, opts, |prog| {
+                    if !json_mode {
+                        print_autotune_progress(&prog);
+                    }
+                })
+                .await?
+            };
 
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -867,4 +1003,25 @@ async fn run(cli: Cli) -> suzapret_core::Result<()> {
     }
 
     Ok(())
+}
+
+fn print_autotune_progress(prog: &autotune::AutotuneProgress) {
+    if let Some(prev) = &prog.last_result {
+        let summary = if let Some(err) = &prev.start_error {
+            format!("ОШИБКА: {err}").red().to_string()
+        } else {
+            format!(
+                "{}/{} ({:.0}%, ~{}мс)",
+                prev.passed_count, prev.total_count, prev.success_rate, prev.avg_latency_ms
+            )
+        };
+        println!("    → {}: {summary}", prev.strategy_name.dimmed());
+    }
+    println!(
+        "[{}/{}] Проверка: {} ({})...",
+        prog.current_index,
+        prog.total_strategies,
+        prog.strategy_name.bold(),
+        prog.strategy_id
+    );
 }
