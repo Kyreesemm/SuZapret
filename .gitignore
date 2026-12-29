@@ -13,6 +13,7 @@ apps/gui/src-tauri/gen/
 
 # Downloaded runtime binaries & local user state
 runtime/
+assets/lists/*-user.txt
 *.log
 .DS_Store
 Thumbs.db
