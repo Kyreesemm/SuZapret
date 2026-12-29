@@ -271,7 +271,16 @@ async fn dispatch_request(
             endpoint: endpoint.to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
         })?),
-        IpcRequest::Shutdown => Ok(serde_json::json!({ "shutting_down": true })),
+        IpcRequest::Shutdown => {
+            // Stop active zapret & clear firewall rules cleanly before shutting down daemon
+            if let Ok(cfg) = AppConfig::load(paths) {
+                let runner = ZapretRunner::new(paths.clone());
+                if runner.status().running {
+                    let _ = runner.stop(&cfg);
+                }
+            }
+            Ok(serde_json::json!({ "shutting_down": true }))
+        }
         IpcRequest::GetStatus => {
             let runner = ZapretRunner::new(paths.clone());
             let mut st = runner.status();

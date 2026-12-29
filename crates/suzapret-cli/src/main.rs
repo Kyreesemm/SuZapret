@@ -53,6 +53,12 @@ enum Commands {
         /// Перезапустить демон с правами root/Администратора (запросит пароль 1 раз)
         #[arg(long)]
         elevate: bool,
+        /// Остановить запущенный фоновый демон ядра (и активный обход)
+        #[arg(long)]
+        stop: bool,
+        /// Показать статус фонового демона ядра
+        #[arg(long)]
+        status: bool,
     },
 
     /// Запустить лёгкий нативный системный трей (без GUI/WebView в памяти)
@@ -386,8 +392,65 @@ async fn run_async(cli: Cli) -> suzapret_core::Result<()> {
         assets_dir,
         autostart,
         elevate,
+        stop,
+        status,
     } = cli.command
     {
+        if stop {
+            let ipc = IpcClient::default();
+            match ipc.call_typed::<serde_json::Value>(&IpcRequest::Shutdown).await {
+                Ok(_) => {
+                    if cli.json {
+                        println!("{}", serde_json::json!({ "stopped": true }));
+                    } else {
+                        println!(
+                            "{} Фоновый демон ядра SuZapret остановлен.",
+                            "✓".green().bold()
+                        );
+                    }
+                }
+                Err(_) => {
+                    if cli.json {
+                        println!("{}", serde_json::json!({ "stopped": false, "running": false }));
+                    } else {
+                        println!("Фоновый демон ядра уже не запущен.");
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        if status {
+            let ipc = IpcClient::default();
+            match ipc.ping().await {
+                Ok(info) => {
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&info)?);
+                    } else {
+                        println!(
+                            "{} Демон запущен (PID {}, права: {}, endpoint: {})",
+                            "✓".green().bold(),
+                            info.pid,
+                            if info.privileged {
+                                "root / Admin".green().bold()
+                            } else {
+                                "обычный пользователь".yellow().bold()
+                            },
+                            info.endpoint
+                        );
+                    }
+                }
+                Err(_) => {
+                    if cli.json {
+                        println!("{}", serde_json::json!({ "running": false }));
+                    } else {
+                        println!("Фоновый демон ядра не запущен.");
+                    }
+                }
+            }
+            return Ok(());
+        }
+
         if elevate {
             let paths = AppPaths::discover()?;
             let info = ensure_daemon_running(&paths, true).await?;

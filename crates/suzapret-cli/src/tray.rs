@@ -96,7 +96,8 @@ fn run_platform_tray_loop(paths: AppPaths, rt: Arc<tokio::runtime::Runtime>) -> 
     let start_item = MenuItem::with_id("start", "Запустить обход", true, None);
     let stop_item = MenuItem::with_id("stop", "Остановить обход", true, None);
     let elevate_item = MenuItem::with_id("elevate", "Запустить ядро с root (1 раз)", true, None);
-    let quit_item = MenuItem::with_id("quit", "Выход из трея", true, None);
+    let stop_all_item = MenuItem::with_id("quit_all", "Остановить ядро и выйти", true, None);
+    let quit_item = MenuItem::with_id("quit", "Закрыть только трей", true, None);
 
     let menu = Menu::new();
     let _ = menu.append_items(&[
@@ -104,6 +105,7 @@ fn run_platform_tray_loop(paths: AppPaths, rt: Arc<tokio::runtime::Runtime>) -> 
         &start_item,
         &stop_item,
         &elevate_item,
+        &stop_all_item,
         &quit_item,
     ]);
 
@@ -150,6 +152,16 @@ fn run_platform_tray_loop(paths: AppPaths, rt: Arc<tokio::runtime::Runtime>) -> 
                         let _ = ensure_daemon_running(&p, true).await;
                     });
                 }
+                "quit_all" => {
+                    let _ = rt.block_on(async {
+                        let client = IpcClient::default();
+                        let _ = client
+                            .call_typed::<serde_json::Value>(&IpcRequest::Shutdown)
+                            .await;
+                    });
+                    gtk::main_quit();
+                    return gtk::glib::ControlFlow::Break;
+                }
                 "quit" => {
                     gtk::main_quit();
                     return gtk::glib::ControlFlow::Break;
@@ -185,10 +197,17 @@ fn run_platform_tray_loop(paths: AppPaths, rt: Arc<tokio::runtime::Runtime>) -> 
     let open_item = MenuItem::with_id("open_gui", "Открыть SuZapret", true, None);
     let start_item = MenuItem::with_id("start", "Запустить обход", true, None);
     let stop_item = MenuItem::with_id("stop", "Остановить обход", true, None);
-    let quit_item = MenuItem::with_id("quit", "Выход из трея", true, None);
+    let stop_all_item = MenuItem::with_id("quit_all", "Остановить ядро и выйти", true, None);
+    let quit_item = MenuItem::with_id("quit", "Закрыть только трей", true, None);
 
     let menu = Menu::new();
-    let _ = menu.append_items(&[&open_item, &start_item, &stop_item, &quit_item]);
+    let _ = menu.append_items(&[
+        &open_item,
+        &start_item,
+        &stop_item,
+        &stop_all_item,
+        &quit_item,
+    ]);
 
     let icon = generate_tray_icon()?;
     let _tray_icon = TrayIconBuilder::new()
@@ -237,6 +256,15 @@ fn run_platform_tray_loop(paths: AppPaths, rt: Arc<tokio::runtime::Runtime>) -> 
                             .call_typed::<serde_json::Value>(&IpcRequest::StopZapret)
                             .await;
                     });
+                }
+                "quit_all" => {
+                    let _ = rt.block_on(async {
+                        let client = IpcClient::default();
+                        let _ = client
+                            .call_typed::<serde_json::Value>(&IpcRequest::Shutdown)
+                            .await;
+                    });
+                    return Ok(());
                 }
                 "quit" => {
                     return Ok(());

@@ -13,6 +13,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# Embed built SvelteKit frontend (`apps/gui/build`) by default so `cargo build` / `cargo build --release`
+# produce a standalone `suzapret-gui` binary without requiring a Vite dev server.
+# For live hot-reload dev mode use: `npm run tauri dev -- --no-default-features`.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 suzapret-core = { path = "../../../crates/suzapret-core" }
 tauri = { version = "2", features = [] }
