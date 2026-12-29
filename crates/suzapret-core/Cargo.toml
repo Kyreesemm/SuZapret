@@ -1,0 +1,25 @@
+[package]
+name = "suzapret-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+flate2.workspace = true
+tar.workspace = true
+zip.workspace = true
+directories.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+futures.workspace = true
+sysinfo.workspace = true
