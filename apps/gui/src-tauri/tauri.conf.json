@@ -12,12 +12,15 @@
   "app": {
     "windows": [
       {
-        "title": "SuZapret — DPI Bypass Manager",
+        "title": "SuZapret",
         "width": 1120,
         "height": 740,
-        "minWidth": 900,
-        "minHeight": 620,
+        "minWidth": 820,
+        "minHeight": 560,
         "resizable": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
         "center": true
       }
     ],

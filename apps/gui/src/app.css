@@ -1,9 +1,34 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+	--win-titlebar-bg: #ffffff;
+	--win-titlebar-fg: #71717a;
+	--win-body-bg: #f6f6f8;
+	--win-surface-bg: #ffffff;
+	--win-fg: #18181b;
+	--win-border: rgba(0, 0, 0, 0.1);
+}
+
+.dark {
+	--win-titlebar-bg: #1d1d20;
+	--win-titlebar-fg: #7c7c85;
+	--win-body-bg: #121214;
+	--win-surface-bg: #161619;
+	--win-fg: #f4f4f5;
+	--win-border: rgba(255, 255, 255, 0.05);
+}
 
 @layer base {
+	html,
 	body {
-		font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+		background: transparent;
+		margin: 0;
+		padding: 0;
+		width: 100%;
+		height: 100%;
 		overflow: hidden;
+		font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 	}
 }
 

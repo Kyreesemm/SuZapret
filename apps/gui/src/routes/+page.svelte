@@ -419,9 +419,9 @@
 	}
 </script>
 
-<div class="flex h-screen w-screen bg-zinc-950 text-zinc-100 select-none">
+<div class="flex h-full w-full bg-[#f8f8fa] text-zinc-900 select-none dark:bg-[#111113] dark:text-zinc-100">
 	<!-- Sidebar -->
-	<aside class="flex w-60 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-900/50 p-4">
+	<aside class="flex w-60 shrink-0 flex-col border-r border-black/[0.08] bg-white p-4 dark:border-white/[0.06] dark:bg-[#161619]">
 		<div class="mb-6 flex items-center gap-3 px-2">
 			<div
 				class="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-emerald-500 shadow-lg shadow-indigo-500/20"
