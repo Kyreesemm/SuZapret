@@ -617,11 +617,12 @@ fn spawn_detached_daemon(core_exe: &PathBuf, args: &[String], elevate: bool) -> 
                 .iter()
                 .map(|a| format!("\"{}\"", a.replace('"', "\\\"")))
                 .collect::<Vec<_>>()
-                .join(" ");
+                .join(" ")
+                .replace('\'', "''");
+            let exe_escaped = core_exe.display().to_string().replace('\'', "''");
             let ps = format!(
                 "Start-Process -FilePath '{}' -ArgumentList '{}' -Verb RunAs -WindowStyle Hidden",
-                core_exe.display(),
-                joined
+                exe_escaped, joined
             );
             Command::new("powershell")
                 .args(["-NoProfile", "-Command", &ps])

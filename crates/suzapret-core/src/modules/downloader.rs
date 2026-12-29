@@ -3,11 +3,13 @@
 use crate::error::{Result, SuZapretError};
 use crate::paths::AppPaths;
 use crate::strategy::Engine;
+#[cfg(not(target_os = "windows"))]
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::path::PathBuf;
+#[cfg(not(target_os = "windows"))]
 use tar::Archive;
 use zip::ZipArchive;
 
@@ -41,10 +43,12 @@ pub struct AssetsSyncReport {
 #[derive(Debug, Deserialize)]
 struct GithubRelease {
     tag_name: String,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     assets: Vec<GithubAsset>,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 struct GithubAsset {
     name: String,
     browser_download_url: String,

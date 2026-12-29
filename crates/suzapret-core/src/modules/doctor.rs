@@ -33,7 +33,7 @@ pub struct DoctorReport {
 }
 
 /// Run system and configuration diagnostics (inspired by Flowseal diagnostics + Linux checks).
-pub fn run_diagnostics(paths: &AppPaths, config: &AppConfig) -> DoctorReport {
+pub fn run_diagnostics(paths: &AppPaths, #[allow(unused_variables)] config: &AppConfig) -> DoctorReport {
     let mut items = Vec::new();
 
     // 1. Assets & strategies.json check
