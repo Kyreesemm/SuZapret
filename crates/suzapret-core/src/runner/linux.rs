@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 use crate::config::{AppConfig, FirewallBackendKind, LinuxConfig};
 use crate::error::{Result, SuZapretError};
 use crate::paths::AppPaths;
@@ -111,172 +113,43 @@ pub fn is_root() -> bool {
     false
 }
 
-/// Run a privileged system command (directly if root, else via `sudo -n`, `pkexec`, or `sudo`).
-fn run_privileged(program: &str, args: &[String]) -> Result<std::process::Output> {
+/// Single-shot privileged shell script execution.
+/// When running inside root `suzapret daemon`, executes directly with 0 prompts.
+/// When running unprivileged, executes ONE combined shell script (at most 1 prompt).
+fn run_privileged_script(script: &str) -> Result<std::process::Output> {
     if is_root() {
-        return Ok(Command::new(program).args(args).output()?);
+        return Ok(Command::new("sh").arg("-c").arg(script).output()?);
     }
 
-    // Prefer passwordless sudo first if configured
     if command_exists("sudo") {
         let test = Command::new("sudo").arg("-n").arg("true").status();
         if matches!(test, Ok(s) if s.success()) {
             return Ok(Command::new("sudo")
-                .arg("-n")
-                .arg(program)
-                .args(args)
+                .args(["-n", "sh", "-c", script])
                 .output()?);
         }
     }
 
-    // For GUI environments, pkexec provides a graphical auth dialog
     if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
         if command_exists("pkexec") {
-            return Ok(Command::new("pkexec").arg(program).args(args).output()?);
+            return Ok(Command::new("pkexec").args(["sh", "-c", script]).output()?);
         }
     }
 
     if command_exists("sudo") {
-        return Ok(Command::new("sudo").arg(program).args(args).output()?);
+        return Ok(Command::new("sudo").args(["sh", "-c", script]).output()?);
     }
 
-    Err(SuZapretError::PermissionDenied(format!(
-        "требуются права root для запуска `{program}` (запустите с sudo или настройте polkit/sudoers)"
-    )))
+    Err(SuZapretError::PermissionDenied(
+        "требуются права root (запустите ядро с правами root или установите systemd-сервис)".into(),
+    ))
 }
 
-/// Setup firewall rules and spawn `nfqws2`/`nfqws` on Linux.
-pub fn start_linux(
-    paths: &AppPaths,
-    binary_path: &Path,
-    parsed: &ParsedStrategy,
-    nfqws_args: &[String],
-    linux_cfg: &LinuxConfig,
-) -> Result<(u32, ActiveFirewallBackend)> {
-    let backend = detect_firewall_backend(linux_cfg.firewall_backend)?;
-
-    // Ensure binary has +x permission
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(binary_path) {
-            let mut perms = meta.permissions();
-            if perms.mode() & 0o111 == 0 {
-                perms.set_mode(perms.mode() | 0o755);
-                let _ = std::fs::set_permissions(binary_path, perms);
-            }
-        }
-    }
-
-    setup_firewall(backend, &parsed.tcp_ports, &parsed.udp_ports, linux_cfg)?;
-
-    let log_file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(paths.log_file())?;
-    let log_err = log_file.try_clone()?;
-
-    let mut cmd = if is_root() {
-        let mut c = Command::new(binary_path);
-        c.args(nfqws_args);
-        c
-    } else if command_exists("sudo") {
-        let mut c = Command::new("sudo");
-        c.arg("-E").arg(binary_path).args(nfqws_args);
-        c
-    } else if command_exists("pkexec") {
-        let mut c = Command::new("pkexec");
-        c.arg(binary_path).args(nfqws_args);
-        c
-    } else {
-        return Err(SuZapretError::PermissionDenied(
-            "для запуска nfqws2/nfqws требуются права root".to_string(),
-        ));
-    };
-
-    let child = cmd
-        .current_dir(paths.fake_bins_dir())
-        .env("EXEDIR", &paths.assets_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(log_err))
-        .spawn()
-        .map_err(|e| {
-            let _ = clear_firewall(backend);
-            SuZapretError::Process(format!("не удалось запустить {}: {e}", binary_path.display()))
-        })?;
-
-    Ok((child.id(), backend))
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Stop running `nfqws`/`nfqws2` process and clear firewall rules.
-pub fn stop_linux(pid: Option<u32>, linux_cfg: &LinuxConfig) -> Result<()> {
-    if let Some(pid) = pid {
-        let _ = run_privileged("kill", &["-TERM".to_string(), pid.to_string()]);
-    }
-    let _ = run_privileged("pkill", &["-f".to_string(), "nfqws".to_string()]);
-
-    if let Ok(backend) = detect_firewall_backend(linux_cfg.firewall_backend) {
-        let _ = clear_firewall(backend);
-    } else {
-        let _ = clear_firewall(ActiveFirewallBackend::Nftables);
-        let _ = clear_firewall(ActiveFirewallBackend::Iptables);
-    }
-    Ok(())
-}
-
-fn setup_firewall(
-    backend: ActiveFirewallBackend,
-    tcp_ports: &[String],
-    udp_ports: &[String],
-    cfg: &LinuxConfig,
-) -> Result<()> {
-    match backend {
-        ActiveFirewallBackend::Nftables => setup_nftables(tcp_ports, udp_ports, cfg),
-        ActiveFirewallBackend::Iptables => setup_iptables(tcp_ports, udp_ports, cfg),
-    }
-}
-
-fn clear_firewall(backend: ActiveFirewallBackend) -> Result<()> {
-    match backend {
-        ActiveFirewallBackend::Nftables => {
-            let _ = run_privileged(
-                "nft",
-                &[
-                    "delete".to_string(),
-                    "table".to_string(),
-                    NFT_TABLE_FAMILY.to_string(),
-                    NFT_TABLE_NAME.to_string(),
-                ],
-            );
-            Ok(())
-        }
-        ActiveFirewallBackend::Iptables => {
-            for bin in ["iptables", "ip6tables"] {
-                if !command_exists(bin) {
-                    continue;
-                }
-                for args in [
-                    vec!["-t", "mangle", "-D", "POSTROUTING", "-j", IPT_CHAIN_OUT],
-                    vec!["-t", "mangle", "-F", IPT_CHAIN_OUT],
-                    vec!["-t", "mangle", "-X", IPT_CHAIN_OUT],
-                    vec!["-t", "mangle", "-D", "PREROUTING", "-j", IPT_CHAIN_IN],
-                    vec!["-t", "mangle", "-F", IPT_CHAIN_IN],
-                    vec!["-t", "mangle", "-X", IPT_CHAIN_IN],
-                ] {
-                    let owned: Vec<String> = args.into_iter().map(String::from).collect();
-                    let _ = run_privileged(bin, &owned);
-                }
-            }
-            Ok(())
-        }
-    }
-}
-
-fn setup_nftables(tcp_ports: &[String], udp_ports: &[String], cfg: &LinuxConfig) -> Result<()> {
-    // Clean any previous table first
-    let _ = clear_firewall(ActiveFirewallBackend::Nftables);
-
+fn build_nftables_conf(tcp_ports: &[String], udp_ports: &[String], cfg: &LinuxConfig) -> String {
     let oif = if cfg.interface != "any" && !cfg.interface.is_empty() {
         format!("oifname \"{}\" ", cfg.interface)
     } else {
@@ -321,26 +194,31 @@ fn setup_nftables(tcp_ports: &[String], udp_ports: &[String], cfg: &LinuxConfig)
         ));
     }
     script.push_str("  }\n}\n");
-
-    // Apply atomically via `nft -f -` or temp file
-    let tmp = std::env::temp_dir().join("suzapret-nft.conf");
-    std::fs::write(&tmp, &script)?;
-    let out = run_privileged("nft", &["-f".to_string(), tmp.to_string_lossy().to_string()])?;
-    let _ = std::fs::remove_file(&tmp);
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(SuZapretError::Firewall {
-            backend: "nftables".to_string(),
-            message: stderr,
-        });
-    }
-    Ok(())
+    script
 }
 
-fn setup_iptables(tcp_ports: &[String], udp_ports: &[String], cfg: &LinuxConfig) -> Result<()> {
-    let _ = clear_firewall(ActiveFirewallBackend::Iptables);
+fn build_iptables_clear_shell() -> String {
+    let mut s = String::new();
+    for bin in ["iptables", "ip6tables"] {
+        s.push_str(&format!(
+            "if command -v {bin} >/dev/null 2>&1; then \
+             {bin} -t mangle -D POSTROUTING -j {IPT_CHAIN_OUT} 2>/dev/null || true; \
+             {bin} -t mangle -F {IPT_CHAIN_OUT} 2>/dev/null || true; \
+             {bin} -t mangle -X {IPT_CHAIN_OUT} 2>/dev/null || true; \
+             {bin} -t mangle -D PREROUTING -j {IPT_CHAIN_IN} 2>/dev/null || true; \
+             {bin} -t mangle -F {IPT_CHAIN_IN} 2>/dev/null || true; \
+             {bin} -t mangle -X {IPT_CHAIN_IN} 2>/dev/null || true; \
+             fi\n"
+        ));
+    }
+    s
+}
 
+fn build_iptables_setup_shell(
+    tcp_ports: &[String],
+    udp_ports: &[String],
+    cfg: &LinuxConfig,
+) -> String {
     let tcp_spec = tcp_ports
         .iter()
         .map(|p| p.replace('-', ":"))
@@ -352,149 +230,246 @@ fn setup_iptables(tcp_ports: &[String], udp_ports: &[String], cfg: &LinuxConfig)
         .collect::<Vec<_>>()
         .join(",");
 
-    let bins: Vec<&str> = ["iptables", "ip6tables"]
-        .into_iter()
-        .filter(|b| command_exists(b))
-        .collect();
+    let oif = if cfg.interface != "any" && !cfg.interface.is_empty() {
+        format!("-o {} ", sh_quote(&cfg.interface))
+    } else {
+        String::new()
+    };
+    let iif = if cfg.interface != "any" && !cfg.interface.is_empty() {
+        format!("-i {} ", sh_quote(&cfg.interface))
+    } else {
+        String::new()
+    };
 
-    for bin in bins {
-        let create_out: Vec<String> = ["-t", "mangle", "-N", IPT_CHAIN_OUT]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        run_privileged(bin, &create_out)?;
-
-        let attach_out: Vec<String> = ["-t", "mangle", "-A", "POSTROUTING", "-j", IPT_CHAIN_OUT]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        run_privileged(bin, &attach_out)?;
-
+    let mut s = build_iptables_clear_shell();
+    for bin in ["iptables", "ip6tables"] {
+        s.push_str(&format!("if command -v {bin} >/dev/null 2>&1; then\n"));
+        s.push_str(&format!("  {bin} -t mangle -N {IPT_CHAIN_OUT}\n"));
+        s.push_str(&format!("  {bin} -t mangle -A POSTROUTING -j {IPT_CHAIN_OUT}\n"));
         if !tcp_spec.is_empty() {
-            let mut args = vec!["-t".into(), "mangle".into(), "-A".into(), IPT_CHAIN_OUT.into()];
-            if cfg.interface != "any" && !cfg.interface.is_empty() {
-                args.push("-o".into());
-                args.push(cfg.interface.clone());
-            }
-            args.extend([
-                "-p".into(),
-                "tcp".into(),
-                "-m".into(),
-                "multiport".into(),
-                "--dports".into(),
-                tcp_spec.clone(),
-                "-m".into(),
-                "connbytes".into(),
-                "--connbytes-dir=original".into(),
-                "--connbytes-mode=packets".into(),
-                "--connbytes".into(),
-                "1:6".into(),
-                "-m".into(),
-                "mark".into(),
-                "!".into(),
-                "--mark".into(),
-                cfg.fwmark.clone(),
-                "-j".into(),
-                "NFQUEUE".into(),
-                "--queue-num".into(),
-                cfg.queue_num.to_string(),
-                "--queue-bypass".into(),
-            ]);
-            let out = run_privileged(bin, &args)?;
-            if !out.status.success() {
-                return Err(SuZapretError::Firewall {
-                    backend: bin.to_string(),
-                    message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                });
-            }
+            s.push_str(&format!(
+                "  {bin} -t mangle -A {IPT_CHAIN_OUT} {oif}-p tcp -m multiport --dports {tcp_spec} \
+                 -m connbytes --connbytes-dir=original --connbytes-mode=packets --connbytes 1:6 \
+                 -m mark ! --mark {} -j NFQUEUE --queue-num {} --queue-bypass\n",
+                cfg.fwmark, cfg.queue_num
+            ));
         }
-
         if !udp_spec.is_empty() {
-            let mut args = vec!["-t".into(), "mangle".into(), "-A".into(), IPT_CHAIN_OUT.into()];
-            if cfg.interface != "any" && !cfg.interface.is_empty() {
-                args.push("-o".into());
-                args.push(cfg.interface.clone());
-            }
-            args.extend([
-                "-p".into(),
-                "udp".into(),
-                "-m".into(),
-                "multiport".into(),
-                "--dports".into(),
-                udp_spec.clone(),
-                "-m".into(),
-                "connbytes".into(),
-                "--connbytes-dir=original".into(),
-                "--connbytes-mode=packets".into(),
-                "--connbytes".into(),
-                "1:6".into(),
-                "-m".into(),
-                "mark".into(),
-                "!".into(),
-                "--mark".into(),
-                cfg.fwmark.clone(),
-                "-j".into(),
-                "NFQUEUE".into(),
-                "--queue-num".into(),
-                cfg.queue_num.to_string(),
-                "--queue-bypass".into(),
-            ]);
-            let out = run_privileged(bin, &args)?;
-            if !out.status.success() {
-                return Err(SuZapretError::Firewall {
-                    backend: bin.to_string(),
-                    message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                });
-            }
+            s.push_str(&format!(
+                "  {bin} -t mangle -A {IPT_CHAIN_OUT} {oif}-p udp -m multiport --dports {udp_spec} \
+                 -m connbytes --connbytes-dir=original --connbytes-mode=packets --connbytes 1:6 \
+                 -m mark ! --mark {} -j NFQUEUE --queue-num {} --queue-bypass\n",
+                cfg.fwmark, cfg.queue_num
+            ));
         }
-
         if !tcp_spec.is_empty() {
-            let create_in: Vec<String> = ["-t", "mangle", "-N", IPT_CHAIN_IN]
-                .into_iter()
-                .map(String::from)
-                .collect();
-            run_privileged(bin, &create_in)?;
+            s.push_str(&format!("  {bin} -t mangle -N {IPT_CHAIN_IN}\n"));
+            s.push_str(&format!("  {bin} -t mangle -A PREROUTING -j {IPT_CHAIN_IN}\n"));
+            s.push_str(&format!(
+                "  {bin} -t mangle -A {IPT_CHAIN_IN} {iif}-p tcp -m multiport --sports {tcp_spec} \
+                 -m connbytes --connbytes-dir=reply --connbytes-mode=packets --connbytes 1:3 \
+                 -j NFQUEUE --queue-num {} --queue-bypass\n",
+                cfg.queue_num
+            ));
+        }
+        s.push_str("fi\n");
+    }
+    s
+}
 
-            let attach_in: Vec<String> = ["-t", "mangle", "-A", "PREROUTING", "-j", IPT_CHAIN_IN]
-                .into_iter()
-                .map(String::from)
-                .collect();
-            run_privileged(bin, &attach_in)?;
+/// Atomically clear previous rules/process, configure firewall, and spawn `nfqws2`/`nfqws`.
+/// Runs with 0 prompts when inside root daemon, or at most 1 prompt when unprivileged.
+pub fn start_linux(
+    paths: &AppPaths,
+    binary_path: &Path,
+    parsed: &ParsedStrategy,
+    nfqws_args: &[String],
+    linux_cfg: &LinuxConfig,
+) -> Result<(u32, ActiveFirewallBackend)> {
+    let backend = detect_firewall_backend(linux_cfg.firewall_backend)?;
 
-            let mut args = vec!["-t".into(), "mangle".into(), "-A".into(), IPT_CHAIN_IN.into()];
-            if cfg.interface != "any" && !cfg.interface.is_empty() {
-                args.push("-i".into());
-                args.push(cfg.interface.clone());
-            }
-            args.extend([
-                "-p".into(),
-                "tcp".into(),
-                "-m".into(),
-                "multiport".into(),
-                "--sports".into(),
-                tcp_spec.clone(),
-                "-m".into(),
-                "connbytes".into(),
-                "--connbytes-dir=reply".into(),
-                "--connbytes-mode=packets".into(),
-                "--connbytes".into(),
-                "1:3".into(),
-                "-j".into(),
-                "NFQUEUE".into(),
-                "--queue-num".into(),
-                cfg.queue_num.to_string(),
-                "--queue-bypass".into(),
-            ]);
-            let out = run_privileged(bin, &args)?;
-            if !out.status.success() {
-                return Err(SuZapretError::Firewall {
-                    backend: bin.to_string(),
-                    message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-                });
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(binary_path) {
+            let mut perms = meta.permissions();
+            if perms.mode() & 0o111 == 0 {
+                perms.set_mode(perms.mode() | 0o755);
+                let _ = std::fs::set_permissions(binary_path, perms);
             }
         }
     }
 
+    // Fast path: already root (e.g. inside `suzapret daemon` running as root) — zero shells, zero prompts
+    if is_root() {
+        let _ = Command::new("pkill").args(["-f", "nfqws"]).status();
+        apply_firewall_root(backend, &parsed.tcp_ports, &parsed.udp_ports, linux_cfg)?;
+
+        let log_file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(paths.log_file())?;
+        let log_err = log_file.try_clone()?;
+
+        let child = Command::new(binary_path)
+            .args(nfqws_args)
+            .current_dir(paths.fake_bins_dir())
+            .env("EXEDIR", &paths.assets_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .map_err(|e| {
+                let _ = clear_firewall_root(backend);
+                SuZapretError::Process(format!("не удалось запустить {}: {e}", binary_path.display()))
+            })?;
+
+        return Ok((child.id(), backend));
+    }
+
+    // Fallback path (unprivileged standalone): combine EVERYTHING into ONE privileged script invocation!
+    let nft_tmp = std::env::temp_dir().join("suzapret-nft.conf");
+    let pid_tmp = std::env::temp_dir().join("suzapret-nfqws.pid");
+    let _ = std::fs::remove_file(&pid_tmp);
+
+    let mut script = String::from("set -e\n");
+    script.push_str("pkill -f nfqws 2>/dev/null || true\n");
+
+    match backend {
+        ActiveFirewallBackend::Nftables => {
+            let conf = build_nftables_conf(&parsed.tcp_ports, &parsed.udp_ports, linux_cfg);
+            std::fs::write(&nft_tmp, conf)?;
+            script.push_str(&format!(
+                "nft delete table {NFT_TABLE_FAMILY} {NFT_TABLE_NAME} 2>/dev/null || true\n"
+            ));
+            script.push_str(&format!(
+                "nft -f {}\n",
+                sh_quote(&nft_tmp.to_string_lossy())
+            ));
+        }
+        ActiveFirewallBackend::Iptables => {
+            script.push_str(&build_iptables_setup_shell(
+                &parsed.tcp_ports,
+                &parsed.udp_ports,
+                linux_cfg,
+            ));
+        }
+    }
+
+    let quoted_args: Vec<String> = nfqws_args.iter().map(|a| sh_quote(a)).collect();
+    script.push_str(&format!(
+        "cd {}\nexport EXEDIR={}\nnohup {} {} >> {} 2>&1 </dev/null &\necho $! > {}\n",
+        sh_quote(&paths.fake_bins_dir().to_string_lossy()),
+        sh_quote(&paths.assets_dir.to_string_lossy()),
+        sh_quote(&binary_path.to_string_lossy()),
+        quoted_args.join(" "),
+        sh_quote(&paths.log_file().to_string_lossy()),
+        sh_quote(&pid_tmp.to_string_lossy()),
+    ));
+
+    let out = run_privileged_script(&script)?;
+    let _ = std::fs::remove_file(&nft_tmp);
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(SuZapretError::Process(if stderr.is_empty() {
+            "запуск отменён или завершился ошибкой прав".to_string()
+        } else {
+            stderr
+        }));
+    }
+
+    let pid_str = std::fs::read_to_string(&pid_tmp).unwrap_or_default();
+    let _ = std::fs::remove_file(&pid_tmp);
+    let pid: u32 = pid_str
+        .trim()
+        .parse()
+        .map_err(|_| SuZapretError::Process("не удалось определить PID запущенного nfqws".into()))?;
+
+    Ok((pid, backend))
+}
+
+fn apply_firewall_root(
+    backend: ActiveFirewallBackend,
+    tcp_ports: &[String],
+    udp_ports: &[String],
+    cfg: &LinuxConfig,
+) -> Result<()> {
+    match backend {
+        ActiveFirewallBackend::Nftables => {
+            let _ = clear_firewall_root(ActiveFirewallBackend::Nftables);
+            let conf = build_nftables_conf(tcp_ports, udp_ports, cfg);
+            let tmp = std::env::temp_dir().join("suzapret-nft.conf");
+            std::fs::write(&tmp, conf)?;
+            let out = Command::new("nft")
+                .args(["-f", &tmp.to_string_lossy()])
+                .output()?;
+            let _ = std::fs::remove_file(&tmp);
+            if !out.status.success() {
+                return Err(SuZapretError::Firewall {
+                    backend: "nftables".into(),
+                    message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                });
+            }
+            Ok(())
+        }
+        ActiveFirewallBackend::Iptables => {
+            let script = build_iptables_setup_shell(tcp_ports, udp_ports, cfg);
+            let out = Command::new("sh").args(["-c", &script]).output()?;
+            if !out.status.success() {
+                return Err(SuZapretError::Firewall {
+                    backend: "iptables".into(),
+                    message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                });
+            }
+            Ok(())
+        }
+    }
+}
+
+fn clear_firewall_root(backend: ActiveFirewallBackend) -> Result<()> {
+    match backend {
+        ActiveFirewallBackend::Nftables => {
+            let _ = Command::new("nft")
+                .args(["delete", "table", NFT_TABLE_FAMILY, NFT_TABLE_NAME])
+                .output();
+            Ok(())
+        }
+        ActiveFirewallBackend::Iptables => {
+            let script = build_iptables_clear_shell();
+            let _ = Command::new("sh").args(["-c", &script]).output();
+            Ok(())
+        }
+    }
+}
+
+/// Stop running `nfqws`/`nfqws2` process and clear firewall rules in ONE single call.
+pub fn stop_linux(pid: Option<u32>, linux_cfg: &LinuxConfig) -> Result<()> {
+    if is_root() {
+        if let Some(pid) = pid {
+            let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
+        }
+        let _ = Command::new("pkill").args(["-f", "nfqws"]).output();
+        if let Ok(backend) = detect_firewall_backend(linux_cfg.firewall_backend) {
+            let _ = clear_firewall_root(backend);
+        } else {
+            let _ = clear_firewall_root(ActiveFirewallBackend::Nftables);
+            let _ = clear_firewall_root(ActiveFirewallBackend::Iptables);
+        }
+        return Ok(());
+    }
+
+    let mut script = String::new();
+    if let Some(pid) = pid {
+        script.push_str(&format!("kill -TERM {pid} 2>/dev/null || true\n"));
+    }
+    script.push_str("pkill -f nfqws 2>/dev/null || true\n");
+    script.push_str(&format!(
+        "nft delete table {NFT_TABLE_FAMILY} {NFT_TABLE_NAME} 2>/dev/null || true\n"
+    ));
+    script.push_str(&build_iptables_clear_shell());
+
+    let _ = run_privileged_script(&script)?;
     Ok(())
 }
 
@@ -512,6 +487,7 @@ pub fn service_status() -> (bool, bool) {
     (installed, active)
 }
 
+/// Installs systemd service running `suzapret daemon` as root so GUI & CLI work with 0 password prompts.
 pub fn install_systemd_service(paths: &AppPaths, config: &AppConfig) -> Result<String> {
     if !command_exists("systemctl") {
         return Err(SuZapretError::Service(
@@ -519,25 +495,29 @@ pub fn install_systemd_service(paths: &AppPaths, config: &AppConfig) -> Result<S
         ));
     }
 
-    let cli_exe = std::env::current_exe().unwrap_or_else(|_| Path::new("/usr/local/bin/suzapret").to_path_buf());
+    let cli_exe = crate::ipc::find_core_binary()
+        .unwrap_or_else(|_| Path::new("/usr/local/bin/suzapret").to_path_buf());
     let unit = format!(
         r#"[Unit]
-Description=SuZapret DPI Bypass Service ({strategy})
+Description=SuZapret Core Daemon (KRM Tech Software)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
+Type=simple
+Environment=SUZAPRET_CONFIG_DIR={cfg}
+Environment=SUZAPRET_DATA_DIR={data}
 Environment=SUZAPRET_ASSETS_DIR={assets}
-ExecStart={exe} start --strategy {strategy}
+ExecStart={exe} daemon --autostart
 ExecStop={exe} stop
 Restart=on-failure
+RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 "#,
-        strategy = config.active_strategy,
+        cfg = paths.config_dir.display(),
+        data = paths.data_dir().display(),
         assets = paths.assets_dir.display(),
         exe = cli_exe.display(),
     );
@@ -546,30 +526,26 @@ WantedBy=multi-user.target
     std::fs::write(&tmp, unit)?;
 
     let target = format!("/etc/systemd/system/{SYSTEMD_SERVICE_NAME}");
-    let cp_out = run_privileged("cp", &[tmp.to_string_lossy().to_string(), target.clone()])?;
+    let script = format!(
+        "set -e\ncp {} {}\nrm -f {}\nsystemctl daemon-reload\nsystemctl enable --now {}\n",
+        sh_quote(&tmp.to_string_lossy()),
+        sh_quote(&target),
+        sh_quote(&tmp.to_string_lossy()),
+        SYSTEMD_SERVICE_NAME
+    );
+
+    let out = run_privileged_script(&script)?;
     let _ = std::fs::remove_file(&tmp);
-    if !cp_out.status.success() {
+    if !out.status.success() {
         return Err(SuZapretError::Service(
-            String::from_utf8_lossy(&cp_out.stderr).trim().to_string(),
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
         ));
     }
 
-    let _ = run_privileged("systemctl", &["daemon-reload".to_string()])?;
-    let en_out = run_privileged(
-        "systemctl",
-        &[
-            "enable".to_string(),
-            "--now".to_string(),
-            SYSTEMD_SERVICE_NAME.to_string(),
-        ],
-    )?;
-    if !en_out.status.success() {
-        return Err(SuZapretError::Service(
-            String::from_utf8_lossy(&en_out.stderr).trim().to_string(),
-        ));
-    }
-
-    Ok(format!("Служба systemd установлена и запущена: {target}"))
+    Ok(format!(
+        "Служба systemd установлена и запущена ({}, стратегия: {})",
+        target, config.active_strategy
+    ))
 }
 
 pub fn remove_systemd_service() -> Result<String> {
@@ -578,17 +554,14 @@ pub fn remove_systemd_service() -> Result<String> {
             "systemd (systemctl) не обнаружен в системе".to_string(),
         ));
     }
-    let _ = run_privileged(
-        "systemctl",
-        &[
-            "disable".to_string(),
-            "--now".to_string(),
-            SYSTEMD_SERVICE_NAME.to_string(),
-        ],
-    );
     let target = format!("/etc/systemd/system/{SYSTEMD_SERVICE_NAME}");
-    let _ = run_privileged("rm", &["-f".to_string(), target]);
-    let _ = run_privileged("systemctl", &["daemon-reload".to_string()]);
+    let script = format!(
+        "systemctl disable --now {SYSTEMD_SERVICE_NAME} 2>/dev/null || true\n\
+         rm -f {}\n\
+         systemctl daemon-reload\n",
+        sh_quote(&target)
+    );
+    let _ = run_privileged_script(&script)?;
     Ok("Служба systemd удалена".to_string())
 }
 

@@ -1,5 +1,8 @@
+// Copyright (c) 2026 KRM Tech Software
+
 pub mod config;
 pub mod error;
+pub mod ipc;
 pub mod modules;
 pub mod paths;
 pub mod runner;

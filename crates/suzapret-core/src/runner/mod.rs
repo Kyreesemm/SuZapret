@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 pub mod linux;
 pub mod windows;
 
@@ -33,6 +35,10 @@ pub struct RunnerStatus {
     pub engine_v1_installed: bool,
     pub service_installed: bool,
     pub service_active: bool,
+    #[serde(default)]
+    pub daemon_connected: bool,
+    #[serde(default)]
+    pub daemon_privileged: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,7 +66,19 @@ impl ZapretRunner {
         Self { paths }
     }
 
-    /// Build a complete execution plan without launching any processes (great for CLI `--dry-run` and GUI preview).
+    /// Check whether the current process has elevated privileges (root on Linux, Admin on Windows).
+    pub fn is_privileged() -> bool {
+        #[cfg(not(target_os = "windows"))]
+        {
+            linux::is_root()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            windows::is_elevated()
+        }
+    }
+
+    /// Build a complete execution plan without launching any processes.
     pub fn plan(
         &self,
         catalog: &StrategyCatalog,
@@ -119,9 +137,6 @@ impl ZapretRunner {
     ) -> Result<RuntimeState> {
         self.paths.ensure_dirs()?;
 
-        // Stop any existing instance cleanly before starting a new one
-        let _ = self.stop(config);
-
         let (parsed, plan) = self.plan(catalog, config, strategy_override)?;
         if !plan.binary_exists {
             return Err(SuZapretError::BinaryNotFound {
@@ -133,12 +148,15 @@ impl ZapretRunner {
 
         #[cfg(target_os = "windows")]
         let (pid, fw_name) = {
+            let _ = self.stop(config);
             let pid = windows::start_winws(&self.paths, &plan.binary_path, &plan.command_args)?;
             (pid, Some("windivert".to_string()))
         };
 
         #[cfg(not(target_os = "windows"))]
         let (pid, fw_name) = {
+            // Note: on Linux, `start_linux` atomically clears any previous nfqws & firewall rules
+            // in the same single invocation to avoid prompting for root twice!
             let (pid, backend) = linux::start_linux(
                 &self.paths,
                 &plan.binary_path,
@@ -219,6 +237,8 @@ impl ZapretRunner {
             engine_v1_installed: self.paths.engine_binary_path(Engine::Zapret1).is_file(),
             service_installed,
             service_active,
+            daemon_connected: false,
+            daemon_privileged: Self::is_privileged(),
         }
     }
 

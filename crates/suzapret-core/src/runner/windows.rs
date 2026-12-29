@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 use crate::error::{Result, SuZapretError};
 use crate::paths::AppPaths;
 use crate::runner::DryRunPlan;
@@ -7,6 +9,24 @@ use std::process::{Command, Stdio};
 
 #[cfg(target_os = "windows")]
 const WIN_SERVICE_NAME: &str = "SuZapret";
+
+/// Check whether the current process has Windows Administrator privileges.
+pub fn is_elevated() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("net")
+            .args(["session"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
 
 /// Ensure TCP timestamps are enabled on Windows (required for `tcp_ts` fooling strategies).
 pub fn ensure_tcp_timestamps() {
