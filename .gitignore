@@ -1,0 +1,20 @@
+# Rust / Cargo
+/target
+Cargo.lock
+**/*.rs.bk
+
+# Node / SvelteKit / Tauri
+node_modules/
+apps/gui/.svelte-kit/
+apps/gui/build/
+apps/gui/dist/
+apps/gui/src-tauri/target/
+apps/gui/src-tauri/gen/
+
+# Downloaded runtime binaries & local user state
+runtime/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.*
