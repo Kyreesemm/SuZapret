@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 use crate::error::{Result, SuZapretError};
 use crate::paths::AppPaths;
 use crate::strategy::Engine;
@@ -9,7 +11,7 @@ use std::path::PathBuf;
 use tar::Archive;
 use zip::ZipArchive;
 
-const USER_AGENT: &str = "SuZapret/0.1 (+https://github.com/Kyreesemm/SuZapret)";
+const USER_AGENT: &str = "SuZapret/0.1 (KRM Tech Software)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstalledBinaryInfo {

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 use crate::config::AppConfig;
 use crate::paths::AppPaths;
 use crate::strategy::{Engine, StrategyCatalog};

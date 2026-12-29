@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 use crate::error::Result;
 use crate::strategy::Engine;
 use directories::ProjectDirs;
@@ -22,17 +24,29 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    /// Discover paths automatically: checks env `SUZAPRET_ASSETS_DIR`, executable-relative `assets/`,
-    /// current working directory `assets/`, and standard OS user directories.
+    /// Discover paths automatically: honors `SUZAPRET_CONFIG_DIR`, `SUZAPRET_DATA_DIR`,
+    /// `SUZAPRET_ASSETS_DIR`, executable-relative `assets/`, and standard OS user directories.
     pub fn discover() -> Result<Self> {
-        let project_dirs = ProjectDirs::from("dev", "Kyreesemm", "SuZapret");
+        let project_dirs = ProjectDirs::from("tech.krm", "KRM Tech Software", "SuZapret");
 
-        let (config_dir, data_dir) = if let Some(dirs) = project_dirs {
+        let (default_config_dir, default_data_dir) = if let Some(dirs) = project_dirs {
             (dirs.config_dir().to_path_buf(), dirs.data_local_dir().to_path_buf())
         } else {
             let fallback = std::env::current_dir()?.join(".suzapret");
             (fallback.join("config"), fallback.join("data"))
         };
+
+        let config_dir = std::env::var("SUZAPRET_CONFIG_DIR")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or(default_config_dir);
+
+        let data_dir = std::env::var("SUZAPRET_DATA_DIR")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or(default_data_dir);
 
         let assets_dir = Self::locate_assets_dir(&data_dir)?;
         let runtime_bin_dir = data_dir.join("bin");
@@ -48,6 +62,14 @@ impl AppPaths {
             user_lists_dir,
             logs_dir,
         })
+    }
+
+    /// Root data directory (parent of `bin`, `logs`, `custom-strategies`, `user-lists`).
+    pub fn data_dir(&self) -> PathBuf {
+        self.runtime_bin_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.runtime_bin_dir.clone())
     }
 
     /// Construct paths rooted at a specific directory (useful for tests or portable mode).

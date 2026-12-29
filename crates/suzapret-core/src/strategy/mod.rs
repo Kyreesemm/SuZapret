@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 pub mod catalog;
 pub mod parser;
 

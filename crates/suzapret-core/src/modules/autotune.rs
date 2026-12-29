@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 use crate::config::AppConfig;
 use crate::error::Result;
 use crate::paths::AppPaths;

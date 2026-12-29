@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 use std::path::PathBuf;
 use thiserror::Error;
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 use crate::config::IpsetMode;
 use crate::error::{Result, SuZapretError};
 use crate::paths::AppPaths;
