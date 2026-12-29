@@ -12,6 +12,7 @@ apps/gui/src-tauri/target/
 apps/gui/src-tauri/gen/
 
 # Downloaded runtime binaries & local user state
+dist/
 runtime/
 assets/lists/*-user.txt
 *.log
