@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
@@ -7,6 +9,7 @@ import type {
 	AutotuneOptions,
 	AutotuneProgress,
 	AutotuneReport,
+	DaemonInfo,
 	DoctorReport,
 	DryRunPlan,
 	Engine,
@@ -19,6 +22,8 @@ import type {
 } from './types';
 
 export const api = {
+	elevateDaemon: () => invoke<DaemonInfo>('elevate_daemon'),
+	minimizeToTray: () => invoke<void>('minimize_to_tray'),
 	getStatus: () => invoke<RunnerStatus>('get_status'),
 	getConfig: () => invoke<AppConfig>('get_config'),
 	saveConfig: (config: AppConfig) => invoke<AppConfig>('save_config', { config }),

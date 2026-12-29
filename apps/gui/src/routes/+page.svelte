@@ -1,3 +1,4 @@
+<!-- Copyright (c) 2026 KRM Tech Software -->
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
 	import {
@@ -6,8 +7,10 @@
 		Cpu,
 		Download,
 		FileCode2,
+		KeyRound,
 		Layers,
 		ListFilter,
+		Minimize2,
 		Pencil,
 		Play,
 		Power,
@@ -18,7 +21,6 @@
 		ShieldAlert,
 		ShieldCheck,
 		Sparkles,
-		Square,
 		Terminal,
 		Wrench,
 		X
@@ -388,6 +390,27 @@
 		}
 	}
 
+	async function handleElevateDaemon() {
+		busyAction = 'elevate';
+		try {
+			const info = await api.elevateDaemon();
+			notify('ok', `Ядро запущено с правами root/Admin (PID ${info.pid}) — пароли больше не потребуются`);
+			await refreshCore();
+		} catch (e) {
+			notify('err', String(e));
+		} finally {
+			busyAction = null;
+		}
+	}
+
+	async function handleMinimizeToTray() {
+		try {
+			await api.minimizeToTray();
+		} catch (e) {
+			notify('err', String(e));
+		}
+	}
+
 	function switchTab(tab: Tab) {
 		activeTab = tab;
 		if (tab === 'doctor') loadDoctor();
@@ -440,16 +463,46 @@
 			{/each}
 		</nav>
 
-		<div class="mt-4 rounded-xl border border-zinc-800/80 bg-zinc-900/80 p-3 text-xs text-zinc-400">
-			<div class="flex items-center justify-between">
-				<span>Платформа</span>
-				<span class="font-mono text-zinc-300">{status?.platform ?? '—'}</span>
-			</div>
-			<div class="mt-1.5 flex items-center justify-between">
-				<span>Ядро zapret2</span>
-				<span class={status?.engine_v2_installed ? 'text-emerald-400' : 'text-amber-400'}>
-					{status?.engine_v2_installed ? 'Готово' : 'Не скачано'}
-				</span>
+		<div class="mt-4 space-y-2">
+			{#if status && !status.daemon_privileged}
+				<button
+					onclick={handleElevateDaemon}
+					disabled={busyAction !== null}
+					class="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 disabled:opacity-50"
+				>
+					<KeyRound class="h-3.5 w-3.5 shrink-0" />
+					{busyAction === 'elevate' ? 'Запуск ядра...' : 'Права ядру (1 раз)'}
+				</button>
+			{/if}
+
+			<button
+				onclick={handleMinimizeToTray}
+				class="flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3 py-2 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-zinc-100"
+			>
+				<Minimize2 class="h-3.5 w-3.5 shrink-0" />
+				Свернуть в трей
+			</button>
+
+			<div class="rounded-xl border border-zinc-800/80 bg-zinc-900/80 p-3 text-xs text-zinc-400">
+				<div class="flex items-center justify-between">
+					<span>Ядро IPC</span>
+					<span class={status?.daemon_privileged ? 'text-emerald-400' : 'text-amber-400'}>
+						{status?.daemon_connected
+							? status.daemon_privileged
+								? 'root / Admin'
+								: 'User'
+							: 'Отключено'}
+					</span>
+				</div>
+				<div class="mt-1.5 flex items-center justify-between">
+					<span>Ядро zapret2</span>
+					<span class={status?.engine_v2_installed ? 'text-emerald-400' : 'text-amber-400'}>
+						{status?.engine_v2_installed ? 'Готово' : 'Не скачано'}
+					</span>
+				</div>
+				<div class="mt-2 border-t border-zinc-800/80 pt-1.5 text-center text-[10px] text-zinc-500">
+					© 2026 KRM Tech Software
+				</div>
 			</div>
 		</div>
 	</aside>

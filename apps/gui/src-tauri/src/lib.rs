@@ -1,150 +1,198 @@
+// Copyright (c) 2026 KRM Tech Software
+
+use suzapret_core::ipc::{
+    DaemonInfo, IpcClient, IpcEvent, IpcRequest, ensure_daemon_running, ensure_tray_running,
+};
 use suzapret_core::modules::{
-    autotune::{self, AutotuneOptions, AutotuneReport},
-    doctor::{self, DoctorReport},
-    downloader::{self, AssetsSyncReport, InstalledBinaryInfo},
-    lists::{self, ActiveFakeSlot, FakeBlobInfo, ListFileInfo},
+    autotune::{AutotuneOptions, AutotuneReport},
+    doctor::DoctorReport,
+    downloader::{AssetsSyncReport, InstalledBinaryInfo},
+    lists::{ActiveFakeSlot, FakeBlobInfo, ListFileInfo},
 };
 use suzapret_core::{
-    AppConfig, AppPaths, DryRunPlan, Engine, IpsetMode, RunnerStatus, RuntimeState,
-    StrategyCatalog, StrategyEntry, ZapretRunner,
+    AppConfig, AppPaths, DryRunPlan, Engine, IpsetMode, RunnerStatus, RuntimeState, StrategyEntry,
 };
-use tauri::{
-    AppHandle, Emitter, Manager,
-    menu::{Menu, MenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 type CmdResult<T> = std::result::Result<T, String>;
 
-fn load_ctx() -> CmdResult<(AppPaths, AppConfig, StrategyCatalog)> {
+async fn ipc_client(elevate_if_needed: bool) -> CmdResult<IpcClient> {
     let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    let config = AppConfig::load(&paths).map_err(|e| e.to_string())?;
-    let catalog = StrategyCatalog::load(&paths).map_err(|e| e.to_string())?;
-    Ok((paths, config, catalog))
-}
-
-#[tauri::command]
-fn get_status() -> CmdResult<RunnerStatus> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    let runner = ZapretRunner::new(paths);
-    Ok(runner.status())
-}
-
-#[tauri::command]
-fn get_config() -> CmdResult<AppConfig> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    let mut cfg = AppConfig::load(&paths).map_err(|e| e.to_string())?;
-    cfg.ipset_mode = lists::detect_ipset_mode(&paths);
-    Ok(cfg)
-}
-
-#[tauri::command]
-fn save_config(config: AppConfig) -> CmdResult<AppConfig> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    config.save(&paths).map_err(|e| e.to_string())?;
-    Ok(config)
-}
-
-#[tauri::command]
-fn list_strategies() -> CmdResult<Vec<StrategyEntry>> {
-    let (_paths, _cfg, catalog) = load_ctx()?;
-    Ok(catalog.strategies)
-}
-
-#[tauri::command]
-fn inspect_strategy(strategy: String) -> CmdResult<DryRunPlan> {
-    let (paths, cfg, catalog) = load_ctx()?;
-    let runner = ZapretRunner::new(paths);
-    let (_parsed, plan) = runner
-        .plan(&catalog, &cfg, Some(&strategy))
+    ensure_daemon_running(&paths, elevate_if_needed)
+        .await
         .map_err(|e| e.to_string())?;
-    Ok(plan)
+    Ok(IpcClient::default())
 }
 
 #[tauri::command]
-fn rename_strategy(
+async fn elevate_daemon() -> CmdResult<DaemonInfo> {
+    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
+    ensure_daemon_running(&paths, true)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn minimize_to_tray(app: AppHandle) -> CmdResult<()> {
+    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
+    ensure_tray_running(&paths).map_err(|e| e.to_string())?;
+    // Exit GUI executable completely so WebView frees 100% of RAM while `suzapret tray` stays resident
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_status() -> CmdResult<RunnerStatus> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::GetStatus)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_config() -> CmdResult<AppConfig> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::GetConfig)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_config(config: AppConfig) -> CmdResult<AppConfig> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::SaveConfig { config })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_strategies() -> CmdResult<Vec<StrategyEntry>> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::ListStrategies)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn inspect_strategy(strategy: String) -> CmdResult<DryRunPlan> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::InspectStrategy { strategy })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn rename_strategy(
     strategy: String,
     name: String,
     short_name: Option<String>,
     description: Option<String>,
 ) -> CmdResult<StrategyEntry> {
-    let (paths, _cfg, mut catalog) = load_ctx()?;
-    let updated = catalog
-        .rename_strategy(&strategy, name, short_name, description)
-        .map_err(|e| e.to_string())?
-        .clone();
-    catalog.save(&paths).map_err(|e| e.to_string())?;
-    Ok(updated)
-}
-
-#[tauri::command]
-fn start_zapret(strategy: Option<String>) -> CmdResult<RuntimeState> {
-    let (paths, mut cfg, catalog) = load_ctx()?;
-    if let Some(ref s) = strategy {
-        let entry = catalog.find(s).map_err(|e| e.to_string())?;
-        cfg.active_strategy = entry.id.clone();
-        cfg.save(&paths).map_err(|e| e.to_string())?;
-    }
-    let runner = ZapretRunner::new(paths);
-    runner
-        .start(&catalog, &cfg, strategy.as_deref())
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::RenameStrategy {
+            strategy,
+            name,
+            short_name,
+            description,
+        })
+        .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn stop_zapret() -> CmdResult<()> {
-    let (paths, cfg, _catalog) = load_ctx()?;
-    let runner = ZapretRunner::new(paths);
-    runner.stop(&cfg).map_err(|e| e.to_string())
+async fn start_zapret(strategy: Option<String>) -> CmdResult<RuntimeState> {
+    // Elevate daemon ONCE if not already privileged — avoids repeated password prompts
+    let client = ipc_client(true).await?;
+    client
+        .call_typed(&IpcRequest::StartZapret { strategy })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn stop_zapret() -> CmdResult<()> {
+    let client = ipc_client(true).await?;
+    let _: serde_json::Value = client
+        .call_typed(&IpcRequest::StopZapret)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
 async fn run_autotune(app: AppHandle, options: AutotuneOptions) -> CmdResult<AutotuneReport> {
-    let (paths, mut cfg, catalog) = load_ctx()?;
-    autotune::run_autotune(&paths, &catalog, &mut cfg, options, move |progress| {
-        let _ = app.emit("autotune://progress", &progress);
-    })
-    .await
-    .map_err(|e| e.to_string())
+    // Elevate daemon ONCE before autotune so testing 24+ strategies triggers 0 prompts
+    let client = ipc_client(true).await?;
+    let val = client
+        .call_stream(&IpcRequest::RunAutotune { options }, |ev| {
+            let IpcEvent::AutotuneProgress(progress) = ev;
+            let _ = app.emit("autotune://progress", &progress);
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_value(val).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn run_doctor() -> CmdResult<DoctorReport> {
-    let (paths, cfg, _catalog) = load_ctx()?;
-    Ok(doctor::run_diagnostics(&paths, &cfg))
+async fn run_doctor() -> CmdResult<DoctorReport> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::RunDoctor)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn list_lists() -> CmdResult<Vec<ListFileInfo>> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    lists::list_all_lists(&paths).map_err(|e| e.to_string())
+async fn list_lists() -> CmdResult<Vec<ListFileInfo>> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::ListLists)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn save_list(name: String, content: String) -> CmdResult<()> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    lists::save_user_list(&paths, &name, &content).map_err(|e| e.to_string())
+async fn save_list(name: String, content: String) -> CmdResult<()> {
+    let client = ipc_client(false).await?;
+    let _: serde_json::Value = client
+        .call_typed(&IpcRequest::SaveList { name, content })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
-fn set_ipset_mode(mode: IpsetMode) -> CmdResult<IpsetMode> {
-    let (paths, mut cfg, _catalog) = load_ctx()?;
-    let applied = lists::set_ipset_mode(&paths, mode).map_err(|e| e.to_string())?;
-    cfg.ipset_mode = applied;
-    cfg.save(&paths).map_err(|e| e.to_string())?;
-    Ok(applied)
+async fn set_ipset_mode(mode: IpsetMode) -> CmdResult<IpsetMode> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::SetIpsetMode { mode })
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn list_fakes() -> CmdResult<Vec<FakeBlobInfo>> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    lists::list_fake_blobs(&paths).map_err(|e| e.to_string())
+async fn list_fakes() -> CmdResult<Vec<FakeBlobInfo>> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::ListFakes)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn set_active_fake(slot: ActiveFakeSlot, file: String) -> CmdResult<()> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    lists::set_active_fake(&paths, slot, &file).map_err(|e| e.to_string())
+async fn set_active_fake(slot: ActiveFakeSlot, file: String) -> CmdResult<()> {
+    let client = ipc_client(false).await?;
+    let _: serde_json::Value = client
+        .call_typed(&IpcRequest::SetActiveFake { slot, file })
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -152,109 +200,85 @@ async fn download_binaries(
     engine: Engine,
     version: Option<String>,
 ) -> CmdResult<InstalledBinaryInfo> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    downloader::download_engine_binaries(&paths, engine, version.as_deref())
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::DownloadBinaries { engine, version })
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn sync_assets() -> CmdResult<AssetsSyncReport> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    downloader::sync_flowseal_assets(&paths)
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::SyncAssets)
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn install_service() -> CmdResult<String> {
-    let (paths, cfg, catalog) = load_ctx()?;
-    let runner = ZapretRunner::new(paths);
-    runner
-        .install_service(&catalog, &cfg)
+async fn install_service() -> CmdResult<String> {
+    let client = ipc_client(true).await?;
+    client
+        .call_typed(&IpcRequest::InstallService)
+        .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn remove_service() -> CmdResult<String> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    let runner = ZapretRunner::new(paths);
-    runner.remove_service().map_err(|e| e.to_string())
+async fn remove_service() -> CmdResult<String> {
+    let client = ipc_client(true).await?;
+    client
+        .call_typed(&IpcRequest::RemoveService)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn list_interfaces() -> Vec<String> {
-    ZapretRunner::list_interfaces()
+async fn list_interfaces() -> CmdResult<Vec<String>> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::ListInterfaces)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn tail_logs(lines: usize) -> CmdResult<Vec<String>> {
-    let paths = AppPaths::discover().map_err(|e| e.to_string())?;
-    let runner = ZapretRunner::new(paths);
-    runner.tail_logs(lines).map_err(|e| e.to_string())
+async fn tail_logs(lines: usize) -> CmdResult<Vec<String>> {
+    let client = ipc_client(false).await?;
+    client
+        .call_typed(&IpcRequest::TailLogs { lines })
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let show_i = MenuItem::with_id(app, "show", "Открыть SuZapret", true, None::<&str>)?;
-            let start_i = MenuItem::with_id(app, "start", "Запустить обход", true, None::<&str>)?;
-            let stop_i = MenuItem::with_id(app, "stop", "Остановить обход", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &start_i, &stop_i, &quit_i])?;
+            // Ensure lightweight Rust tray (Executable #1) is running when GUI opens
+            if let Ok(paths) = AppPaths::discover() {
+                let _ = ensure_tray_running(&paths);
+            }
 
-            let mut tray_builder = TrayIconBuilder::new()
-                .menu(&menu)
-                .tooltip("SuZapret — DPI Bypass")
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
+            // When user closes the GUI window, keep the lightweight tray alive and EXIT `suzapret-gui`
+            // completely so WebView consumes 0 MB RAM in background.
+            if let Some(window) = app.get_webview_window("main") {
+                let handle = app.handle().clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { .. } = event {
+                        if let Ok(paths) = AppPaths::discover() {
+                            let _ = ensure_tray_running(&paths);
                         }
-                    }
-                    "start" => {
-                        if let Ok((paths, cfg, catalog)) = load_ctx() {
-                            let runner = ZapretRunner::new(paths);
-                            let _ = runner.start(&catalog, &cfg, None);
-                            let _ = app.emit("status://changed", ());
-                        }
-                    }
-                    "stop" => {
-                        if let Ok((paths, cfg, _)) = load_ctx() {
-                            let runner = ZapretRunner::new(paths);
-                            let _ = runner.stop(&cfg);
-                            let _ = app.emit("status://changed", ());
-                        }
-                    }
-                    "quit" => {
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        let app = tray.app_handle();
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            let _ = win.set_focus();
-                        }
+                        handle.exit(0);
                     }
                 });
-
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
             }
-            let _ = tray_builder.build(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            elevate_daemon,
+            minimize_to_tray,
             get_status,
             get_config,
             save_config,

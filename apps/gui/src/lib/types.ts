@@ -1,3 +1,5 @@
+// Copyright (c) 2026 KRM Tech Software
+
 export type Engine = 'zapret2' | 'zapret1';
 export type GameFilterMode = 'disabled' | 'all' | 'tcp' | 'udp';
 export type YoutubeWsMode = 'disabled' | 'ws-fake' | 'ws-disorder' | 'ws-disorder2';
@@ -50,6 +52,15 @@ export interface RunnerStatus {
 	engine_v1_installed: boolean;
 	service_installed: boolean;
 	service_active: boolean;
+	daemon_connected: boolean;
+	daemon_privileged: boolean;
+}
+
+export interface DaemonInfo {
+	pid: number;
+	privileged: boolean;
+	endpoint: string;
+	version: string;
 }
 
 export interface StrategyEntry {
